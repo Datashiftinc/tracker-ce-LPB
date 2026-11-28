@@ -651,6 +651,12 @@ struct strInstrument
 
     uint8_t volume;
 
+    // Tempo sync: sample playback pitch follows the project BPM so a loop of N beats lasts exactly
+    // N beats. Stored in a byte that used to be struct padding, so the struct size and the layout
+    // of every other field (and old instrument/project files) are unchanged. 0 = off, anything
+    // else must carry the tempoSyncMode magic (see below). Use tempoSyncMode::decode/encode.
+    uint8_t tempoSync;
+
     uint16_t glide;
     int16_t panning; // = 50;
 
@@ -732,6 +738,46 @@ struct strInstrument
 static_assert(sizeof(strInstrument) == 372, "strInstrument size must remain 372 bytes");
 
 //----------------------------------------------------------------------------------
+// Tempo sync setting of the sample player (strInstrument::tempoSync).
+// The raw byte is only trusted when it carries the magic, so a stale padding value from an old
+// file can never switch the feature on by accident.
+namespace tempoSyncMode
+{
+enum : uint8_t
+{
+    kOff = 0,
+    kAuto, // beat count is guessed from the sample length
+    kBeats1,
+    kBeats2,
+    kBeats4,
+    kBeats8,
+    kBeats16,
+    kBeats32,
+    kBeats64,
+    kCount
+};
+
+constexpr uint8_t kMagic = 0xA0;
+constexpr uint8_t kMagicMask = 0xF8;
+
+constexpr uint8_t decode(uint8_t raw)
+{
+    return ((raw & kMagicMask) == kMagic) ? static_cast<uint8_t>((raw & 0x07) + 1) : kOff;
+}
+
+constexpr uint8_t encode(uint8_t mode)
+{
+    return (mode == kOff || mode >= kCount) ? 0 : static_cast<uint8_t>(kMagic | (mode - 1));
+}
+
+// number of beats for the fixed modes (kBeats1..kBeats64), 0 for off/auto
+constexpr uint16_t beats(uint8_t mode)
+{
+    return (mode >= kBeats1 && mode < kCount) ? static_cast<uint16_t>(1u << (mode - kBeats1)) : 0;
+}
+} // namespace tempoSyncMode
+
+//----------------------------------------------------------------------------------
 const strInstrument defaultInstrumentParams = {
     .isActive = 0,
     .sample = { 0, {}, nullptr, 0, 2048, 0 },
@@ -761,6 +807,7 @@ const strInstrument defaultInstrumentParams = {
     .tune = 0,
     .fineTune = 0,
     .volume = 50,
+    .tempoSync = 0,
     .glide = 0,
     .panning = 50,
     .delaySend = 0,
