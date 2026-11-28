@@ -1226,19 +1226,40 @@ float AudioPlayMemory::computeTempoSyncBase() const
     if (mode == tempoSyncMode::kOff)
         return 0.0f;
 
+    // The region is taken from the instrument's own points, never from the forced points that
+    // FX like Position / Start point set per step. Otherwise moving the start point would change
+    // the length being fitted into the beats and with it the playback speed.
+    const strInstrument& instr = mtProject.instrument[currentInstrIdx];
+    const uint32_t sampleLen = (uint32_t)currentSampleLength;
+    int16_t* sampleAddr = (int16_t*)currentStartAddress;
+
     uint32_t region = 0;
     switch (currentPlayMode)
     {
-        case playModeSingleShot: region = constrainsInSamples.endPoint; break;
+        case playModeSingleShot:
+        {
+            const uint32_t start = calculatePointPositionAndSnapToZero(instr.startPoint, sampleLen, sampleAddr);
+            const uint32_t end = calculatePointPositionAndSnapToZero(instr.endPoint, sampleLen, sampleAddr);
+            region = (end > start) ? (end - start) : 0;
+            break;
+        }
         case playModeLoopForward:
         case playModeLoopBackward:
         case playModePingpong:
-            region = constrainsInSamples.loopLength;
+        {
+            const uint32_t start = calculatePointPositionAndSnapToZero(instr.startPoint, sampleLen, sampleAddr);
+            const uint32_t end = calculatePointPositionAndSnapToZero(instr.endPoint, sampleLen, sampleAddr);
+            const uint32_t loop1 = calculatePointPositionAndSnapToZero(instr.loopPoint1, sampleLen, sampleAddr);
+            uint32_t loop2 = calculatePointPositionAndSnapToZero(instr.loopPoint2, sampleLen, sampleAddr);
+            if (end > 0 && loop2 >= end)
+                loop2 = end - 1; // same limit the player applies
+            region = (loop2 > loop1) ? (loop2 - loop1) : 0;
             if (region < 2)
-                region = constrainsInSamples.endPoint;
+                region = (end > start) ? (end - start) : 0;
             break;
+        }
         case playModeSlice:
-        case playModeBeatSlice: region = currentSampleLength; break;
+        case playModeBeatSlice: region = sampleLen; break;
         default: return 0.0f;
     }
 
