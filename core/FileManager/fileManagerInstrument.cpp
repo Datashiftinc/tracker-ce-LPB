@@ -912,6 +912,7 @@ void cFileManager::setDefaultActiveInstrument(struct strInstrument* targetInstru
     targetInstrument->overdrive = 0;
     targetInstrument->bitDepth = 16;
     targetInstrument->tuneResample = 0;
+    targetInstrument->tempoSync = 0;
 
     targetInstrument->granular.grainLength = 441;
 
