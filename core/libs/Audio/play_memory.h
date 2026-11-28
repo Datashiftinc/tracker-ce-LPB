@@ -228,6 +228,18 @@ class AudioPlayMemory : public AudioStream
     void refreshStartParameters();
     void constrainCurrentTune(uint8_t note);
     void setStartPitch(uint8_t note);
+
+    // Tempo sync (instrument setting): while active, pitchControl (and pitchSmoothingControl)
+    // carry an extra factor tempoSyncApplied so the loop length follows the real BPM.
+    // Everything that does arithmetic on pitchControl with note-table values converts through
+    // that factor (see setTune/setFineTune/setGlide/setSlidePitch).
+    void applyTempoSync();
+    float computeTempoSyncBase() const;
+    bool tempoSyncDirty = false;      // base factor must be (re)computed on the next block
+    float tempoSyncBase = 0.0f;       // ratio per BPM, 0 = tempo sync not active for this note
+    float tempoSyncApplied = 1.0f;    // factor currently baked into pitchControl
+    float tempoSyncBpm = 0.0f;        // lightly smoothed BPM used for the factor, 0 = not set yet
+
     void applyFinetuneOnPitch(uint8_t note);
     void calculateGlidePitch(uint8_t note);
     float getChangeVolumeCoef();

@@ -3,6 +3,7 @@
 #include "ampLogarythmicValues.h"
 #include "dspinst.h"
 #include "mtAudioEngine.h"
+#include "mtSequencer.h"
 #include "util_math.h"
 #include <cr_section_macros.h>
 
@@ -136,6 +137,11 @@ AUDIO_CORE_RAM void AudioPlayMemory::update(void)
         }
         envelopeUpdate(nullptr);
         return;
+    }
+
+    if (tempoSyncDirty || tempoSyncBase > 0.0f)
+    {
+        applyTempoSync();
     }
 
     audio_block_t* block = nullptr;
@@ -572,7 +578,7 @@ void AudioPlayMemory::setGlide(uint16_t value, int8_t currentNote, uint8_t instr
     AudioNoInterrupts();
     constrainsInSamples.pitchSmoothing = localSampleConstrainsGlide;
     if ((lastNote >= 0) && (lastNote != currentNote))
-        pitchSmoothingControl = localGlideControl;
+        pitchSmoothingControl = localGlideControl * tempoSyncApplied;
     else
         pitchSmoothingControl = 0;
     AudioInterrupts();
@@ -583,7 +589,10 @@ void AudioPlayMemory::setFineTune(int8_t value, int8_t currentNote)
     if (currentPlayMode == playModeBeatSlice)
         currentNote = 60;
 
-    float localPitchControl = pitchControl;
+    // pitchControl carries the tempo sync factor, the maths below works on note-table values
+    AudioNoInterrupts();
+    float localPitchControl = pitchControl / tempoSyncApplied;
+    AudioInterrupts();
     float localFinetunePitchControl = finetunePitchControl;
     const float* localNoteTable =
       (mtProject.instrument[currentInstrIdx].playMode == playModeWavetable) ? wt_notes : notes;
@@ -625,7 +634,7 @@ void AudioPlayMemory::setFineTune(int8_t value, int8_t currentNote)
     localPitchControl += localFinetunePitchControl;
 
     AudioNoInterrupts();
-    pitchControl = localPitchControl;
+    pitchControl = localPitchControl * tempoSyncApplied;
     finetunePitchControl = localFinetunePitchControl;
     currentFineTune = value;
     AudioInterrupts();
@@ -883,7 +892,10 @@ void AudioPlayMemory::setTune(int8_t value, int8_t currentNote)
 
     uint8_t localPlaymode = mtProject.instrument[currentInstrIdx].playMode;
 
-    float localPitchControl = pitchControl;
+    // pitchControl carries the tempo sync factor, the maths below works on note-table values
+    AudioNoInterrupts();
+    float localPitchControl = pitchControl / tempoSyncApplied;
+    AudioInterrupts();
 
     int8_t lastNoteAndTuneIdx = currentNote + currentTune;
     if (lastNoteAndTuneIdx < 0)
@@ -895,18 +907,17 @@ void AudioPlayMemory::setTune(int8_t value, int8_t currentNote)
 
     localPitchControl -= local_notes[lastNoteAndTuneIdx];
     localPitchControl += local_notes[currentNote + value];
+    if (localPitchControl > local_notes[MAX_NOTE - 1])
+    {
+        localPitchControl = local_notes[MAX_NOTE - 1];
+    }
+    else if (localPitchControl < local_notes[MIN_NOTE])
+    {
+        localPitchControl = local_notes[MIN_NOTE];
+    }
     AudioNoInterrupts();
-    pitchControl = localPitchControl;
+    pitchControl = localPitchControl * tempoSyncApplied;
     currentTune = value;
-
-    if (pitchControl > local_notes[MAX_NOTE - 1])
-    {
-        pitchControl = local_notes[MAX_NOTE - 1];
-    }
-    else if (pitchControl < local_notes[MIN_NOTE])
-    {
-        pitchControl = local_notes[MIN_NOTE];
-    }
     AudioInterrupts();
     setFineTune(currentFineTune, currentNote);
 }
@@ -1077,6 +1088,10 @@ void AudioPlayMemory::clean(void)
         next = NULL;
         length = 0;
         pitchControl = 1;
+        tempoSyncApplied = 1.0f;
+        tempoSyncBase = 0.0f;
+        tempoSyncBpm = 0.0f;
+        tempoSyncDirty = false;
         iPitchCounter = 0;
         fPitchCounter = 0;
         currentPlayMode = 0;
@@ -1179,6 +1194,15 @@ void AudioPlayMemory::constrainCurrentTune(uint8_t note)
 // note + tune
 void AudioPlayMemory::setStartPitch(uint8_t note)
 {
+    // every note starts from a clean (unscaled) pitch, the tempo sync factor is applied by the
+    // first update() once the sample points are known
+    tempoSyncApplied = 1.0f;
+    tempoSyncBase = 0.0f;
+    tempoSyncBpm = 0.0f;
+    tempoSyncDirty = (currentPlayMode != playModeWavetable) && (currentPlayMode != playModeGranular) &&
+                     (tempoSyncMode::decode(mtProject.instrument[currentInstrIdx].tempoSync) !=
+                      tempoSyncMode::kOff);
+
     if (currentPlayMode == playModeWavetable)
     {
         if ((lastNote >= 0) && (currentGlide != 0))
@@ -1194,6 +1218,104 @@ void AudioPlayMemory::setStartPitch(uint8_t note)
             pitchControl = (float)notes[note + currentTune];
     }
 }
+// Ratio between the playback speed needed to fit the loop into whole beats and the natural speed,
+// per BPM: factor = tempoSyncBase * BPM. Returns 0 when tempo sync does not apply.
+float AudioPlayMemory::computeTempoSyncBase() const
+{
+    const uint8_t mode = tempoSyncMode::decode(mtProject.instrument[currentInstrIdx].tempoSync);
+    if (mode == tempoSyncMode::kOff)
+        return 0.0f;
+
+    uint32_t region = 0;
+    switch (currentPlayMode)
+    {
+        case playModeSingleShot: region = constrainsInSamples.endPoint; break;
+        case playModeLoopForward:
+        case playModeLoopBackward:
+        case playModePingpong:
+            region = constrainsInSamples.loopLength;
+            if (region < 2)
+                region = constrainsInSamples.endPoint;
+            break;
+        case playModeSlice:
+        case playModeBeatSlice: region = currentSampleLength; break;
+        default: return 0.0f;
+    }
+
+    if (region < 512)
+        return 0.0f;
+
+    // speed of the sample when played "as recorded" (resampled samples carry a tune offset)
+    int naturalNote = 60 + mtProject.instrument[currentInstrIdx].tuneResample;
+    if (naturalNote < MIN_NOTE)
+        naturalNote = MIN_NOTE;
+    else if (naturalNote > (MAX_NOTE - 1))
+        naturalNote = MAX_NOTE - 1;
+
+    const float samplesPerSecAtNatural = AUDIO_SAMPLE_RATE_EXACT * notes[naturalNote];
+    const float naturalSeconds = (float)region / samplesPerSecAtNatural;
+
+    float beats = (float)tempoSyncMode::beats(mode);
+    if (mode == tempoSyncMode::kAuto)
+    {
+        // whole bars are assumed: pick the power-of-two beat count that puts the loop closest to
+        // a typical tempo (135 BPM, i.e. between about 95 and 190 BPM)
+        float bestError = 1.0e9f;
+        beats = 1.0f;
+        for (uint32_t b = 1; b <= 64; b <<= 1)
+        {
+            const float naturalBpm = (float)b * 60.0f / naturalSeconds;
+            const float error = fabsf(logf(naturalBpm / 135.0f));
+            if (error < bestError)
+            {
+                bestError = error;
+                beats = (float)b;
+            }
+        }
+    }
+
+    // natural duration D lasts "beats" beats at naturalBpm = beats * 60 / D
+    // factor at project BPM = projectBpm / naturalBpm
+    return naturalSeconds / (beats * 60.0f);
+}
+
+AUDIO_CORE_RAM void AudioPlayMemory::applyTempoSync()
+{
+    if (tempoSyncDirty)
+    {
+        tempoSyncDirty = false;
+        tempoSyncBase = computeTempoSyncBase();
+        tempoSyncBpm = 0.0f;
+    }
+
+    if (tempoSyncBase <= 0.0f)
+        return;
+
+    const float bpm = sequencer.getCurrentTempo();
+    if (!(bpm >= 1.0f))
+        return; // external clock without a known tempo: keep the factor we have
+
+    // follow big jumps (tempo FX, tempo change) at once, smooth out small jitter
+    if (tempoSyncBpm <= 0.0f || fabsf(bpm - tempoSyncBpm) > 0.1f * tempoSyncBpm)
+        tempoSyncBpm = bpm;
+    else
+        tempoSyncBpm += 0.15f * (bpm - tempoSyncBpm);
+
+    float target = tempoSyncBase * tempoSyncBpm;
+    if (target < 0.125f)
+        target = 0.125f;
+    else if (target > 8.0f)
+        target = 8.0f;
+
+    if (fabsf(target - tempoSyncApplied) > tempoSyncApplied * 1.0e-6f)
+    {
+        const float change = target / tempoSyncApplied;
+        pitchControl *= change;
+        pitchSmoothingControl *= change;
+        tempoSyncApplied = target;
+    }
+}
+
 void AudioPlayMemory::applyFinetuneOnPitch(uint8_t note)
 {
     if (currentPlayMode == playModeWavetable)
@@ -1316,6 +1438,7 @@ AUDIO_CORE_FLASH void AudioPlayMemory::setSlidePitch(bool upOrDown, uint8_t dstV
 
         float maxPitch =
           (currentPlayMode == playModeWavetable) ? wt_notes[MAX_NOTE - 1] : notes[MAX_NOTE - 1];
+        maxPitch *= tempoSyncApplied;
         clamp(localPitch1, localPitch2, maxPitch);
 
         AudioNoInterrupts();
