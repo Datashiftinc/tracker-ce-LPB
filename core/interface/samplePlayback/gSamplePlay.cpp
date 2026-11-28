@@ -140,6 +140,11 @@ void cSamplePlayback::showTitleBar()
 
 void cSamplePlayback::showDefaultScreen()
 {
+    if (!zoomSlotSupported())
+    {
+        zoomSlotSync = false;
+    }
+
     showTitleBar();
     resizeWaveforms();
     showPlayModeList();
@@ -431,7 +436,10 @@ void cSamplePlayback::showWavetableWindowSize()
 
 void cSamplePlayback::showZoomValue()
 {
-    sprintf(zoomTextValue, "%.2f", zoom.zoomValue);
+    static const char* const kTempoSyncTexts[tempoSyncMode::kCount] = {
+        "Off",     "Auto",     "1 beat",   "2 beats",  "4 beats",
+        "8 beats", "16 beats", "32 beats", "64 beats"
+    };
 
     int labelIdx = 5;
 
@@ -441,7 +449,27 @@ void cSamplePlayback::showZoomValue()
         labelIdx = 4;
     }
 
-    display.setControlText2(label[labelIdx], zoomTextValue);
+    if (zoomSlotSupported())
+    {
+        if (zoomSlotSync)
+        {
+            const uint8_t mode = tempoSyncMode::decode(editorInstrument->tempoSync);
+            display.setControlText(label[labelIdx], "Sync/Zoom");
+            display.setControlText2(label[labelIdx], kTempoSyncTexts[mode]);
+        }
+        else
+        {
+            sprintf(zoomTextValue, "%.2f", zoom.zoomValue);
+            display.setControlText(label[labelIdx], "Zoom/Sync");
+            display.setControlText2(label[labelIdx], zoomTextValue);
+        }
+    }
+    else
+    {
+        sprintf(zoomTextValue, "%.2f", zoom.zoomValue);
+        display.setControlText2(label[labelIdx], zoomTextValue);
+    }
+
     display.setControlShow(label[labelIdx]);
     display.refreshControl(label[labelIdx]);
 }

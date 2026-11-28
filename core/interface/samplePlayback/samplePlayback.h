@@ -181,6 +181,13 @@ class cSamplePlayback : public ModuleBase
     elapsedMicros refreshPlayProgressValue = 0;
     float playPitch = 1.0;
     bool sliceScreenMode2;
+
+    // The Zoom button doubles as the Tempo Sync setting: pressing it again while it is selected
+    // swaps between the two (the slot title shows which one is active).
+    bool zoomSlotSync = false;
+    bool zoomSlotSupported() const;
+    void modTempoSync(int16_t val);
+    void setDefaultTempoSync();
     int8_t displayedTrack = -1;
 
     strInstrument* editorInstrument = nullptr;

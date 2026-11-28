@@ -76,6 +76,7 @@ static void modEndPoint(int16_t value);
 static void modLoopPoint1(int16_t value);
 static void modLoopPoint2(int16_t value);
 static void changeZoom(int16_t value);
+static void changeZoomOrSync(int16_t value);
 static void changePlayModeSelection(int16_t value);
 
 static void modGranularLength(int16_t value);
@@ -1033,6 +1034,13 @@ static void functButton4(uint8_t state)
 
         if (state == buttonPress || state == UINT8_MAX)
         {
+            // pressing the already selected zoom slot swaps between Zoom and Tempo Sync
+            if (state == buttonPress && SP->selectedPlace == 4)
+            {
+                SP->zoomSlotSync = !SP->zoomSlotSync;
+                SP->showZoomValue();
+            }
+
             // zoom
             SP->cancelMultiFrame();
             SP->clearAllNodes();
@@ -1133,6 +1141,13 @@ static void functButton5()
 
         SP->showDefaultScreen();
         return;
+    }
+
+    // pressing the already selected zoom slot swaps between Zoom and Tempo Sync
+    if (SP->selectedPlace == 5 && SP->zoomSlotSupported())
+    {
+        SP->zoomSlotSync = !SP->zoomSlotSync;
+        SP->showZoomValue();
     }
 
     // zoom
@@ -1250,7 +1265,7 @@ static void functEncoder(int16_t value)
                 if ((SP->editorInstrument->playMode == playModeSlice) ||
                     (SP->editorInstrument->playMode == playModeBeatSlice))
                 {
-                    changeZoom(value);
+                    changeZoomOrSync(value);
                 }
                 else if (SP->editorInstrument->playMode == playModeGranular)
                 {
@@ -1267,7 +1282,7 @@ static void functEncoder(int16_t value)
                 if ((SP->editorInstrument->playMode != playModeSlice) &&
                     (SP->editorInstrument->playMode != playModeBeatSlice))
                 {
-                    changeZoom(value);
+                    changeZoomOrSync(value);
                 }
                 break;
             }
@@ -1604,7 +1619,7 @@ static void functUp()
                 {
                     if (!SP->slice2ndScreenActive())
                     {
-                        changeZoom(1);
+                        changeZoomOrSync(1);
                     }
                 }
                 else if (SP->editorInstrument->playMode == playModeGranular)
@@ -1617,7 +1632,7 @@ static void functUp()
                 }
                 break;
             }
-            case 5: changeZoom(1); break;
+            case 5: changeZoomOrSync(1); break;
             case 6: changePlayModeSelection(-1); break;
         }
     }
@@ -1708,7 +1723,7 @@ static void functDown()
                 {
                     if (!SP->slice2ndScreenActive())
                     {
-                        changeZoom(-1);
+                        changeZoomOrSync(-1);
                     }
                 }
                 else if (SP->editorInstrument->playMode == playModeGranular)
@@ -1721,7 +1736,7 @@ static void functDown()
                 }
                 break;
             }
-            case 5: changeZoom(-1); break;
+            case 5: changeZoomOrSync(-1); break;
             case 6: changePlayModeSelection(1); break;
         }
     }
@@ -1771,6 +1786,19 @@ static void changeZoom(int16_t value)
     SP->refreshSlicePoints = 1;
 
     SP->showZoomValue();
+}
+
+// the Zoom slot also holds the Tempo Sync setting
+static void changeZoomOrSync(int16_t value)
+{
+    if (SP->zoomSlotSync)
+    {
+        SP->modTempoSync(value);
+    }
+    else
+    {
+        changeZoom(value);
+    }
 }
 
 static void changePlayModeSelection(int16_t value)
@@ -2604,6 +2632,54 @@ void cSamplePlayback::modEqualSliceNumber(int16_t val)
     saveConfig();
 }
 
+bool cSamplePlayback::zoomSlotSupported() const
+{
+    if (loadedInstrumentType != mtSampleTypeWaveFile || editorInstrument == nullptr)
+    {
+        return false;
+    }
+
+    switch (editorInstrument->playMode)
+    {
+        case playModeSingleShot:
+        case playModeLoopForward:
+        case playModeLoopBackward:
+        case playModePingpong:
+        case playModeSlice:
+        case playModeBeatSlice: return true;
+        default: return false;
+    }
+}
+
+void cSamplePlayback::modTempoSync(int16_t val)
+{
+    int16_t mode = tempoSyncMode::decode(editorInstrument->tempoSync) + val;
+
+    if (mode < tempoSyncMode::kOff)
+    {
+        mode = tempoSyncMode::kOff;
+    }
+    else if (mode > tempoSyncMode::kCount - 1)
+    {
+        mode = tempoSyncMode::kCount - 1;
+    }
+
+    editorInstrument->tempoSync = tempoSyncMode::encode(static_cast<uint8_t>(mode));
+
+    showZoomValue();
+
+    newFileManager.setInstrumentStructChanged(mtProject.values.lastUsedInstrument);
+}
+
+void cSamplePlayback::setDefaultTempoSync()
+{
+    editorInstrument->tempoSync = tempoSyncMode::encode(tempoSyncMode::kOff);
+
+    showZoomValue();
+
+    newFileManager.setInstrumentStructChanged(mtProject.values.lastUsedInstrument);
+}
+
 void cSamplePlayback::modSlicePlayThru(int16_t val)
 {
     if (val > 0)
@@ -2869,6 +2945,12 @@ void cSamplePlayback::setDefaultEndPoint()
 
 void cSamplePlayback::setDefaultZoom()
 {
+    if (SP->zoomSlotSync)
+    {
+        SP->setDefaultTempoSync();
+        return;
+    }
+
     GP.spectrumChangeZoom(MIN_SIGNED_16BIT, SP->editorInstrument->sample.length, &SP->zoom);
 
     SP->refreshSpectrum = 1;
